@@ -317,16 +317,7 @@ mkdir -p data && cp reproduce/bundle/data/*.csv data/   # data/ is git-ignored; 
 ### Run the system
 
 ```bash
-# Easiest (WAVE): open reproduce/reproduce.ipynb and run all cells.
-# MODE = "replay" needs no GPU; MODE = "live" serves Qwen3-32B with vLLM. See reproduce/README.md.
-
-# Command line, with a Qwen3-32B server running (your own vLLM, or deploy/akash/akash_llm.py up / lease / wait):
-# step 1, eligibility checklist
-python src/run_pipeline.py --input data/real_grants.csv --labeled-only --profile ardook-data \
-    --backend api --model Qwen/Qwen3-32B --base-url <server URL> --api-key-env <env var holding the key> --workers 8
-# step 2, retrieval-augmented Fit judge (16 similar rated grants as examples)
-python src/run_judge.py --input data/real_grants.csv --labeled-only --profile ardook-data --k 16 \
-    --base-url <server URL> --api-key-env <env var holding the key>
+# follow detailed steps in reproduce/README.md
 ```
 
 Each step writes `results.csv`, `shortlist.csv` and `trace.jsonl` to a folder in `outputs/`. Final Fit = Low if the checklist rules the grant out, otherwise the judge's Fit.
