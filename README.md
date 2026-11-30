@@ -260,7 +260,7 @@ Ardook should review the requirements and important information of each grant be
 In future iterations of the project, a feedback feature could be introduced to help fine-tune the model further.
 
 - **Remaining limitations:** [What should not be trusted or deployed yet]
-The model has basic data on Ardook and Ardook Data, and factors such as previous partnerships or connections that the founder has might have a considerable impact on how a grant is evaluated by a human, but the model does not factor these in. Additionally, the model might be familiar with any "edge case" grants that it did not encounter either through our synthetic data or our real-world data, and those results are unproven. Grants evaluations should be reaffirmed by a human.
+The model has basic data on Ardook and Ardook Data, and factors such as previous partnerships or connections that the founder has might have a considerable impact on how a grant is evaluated by a human, but the model does not factor these in. Additionally, the model might not be familiar with any "edge case" grants that it did not encounter either through our synthetic data or our real-world data, and those results are unproven. Grants evaluations should be reaffirmed by a human.
 
 ### Final improvements and outcomes
 
