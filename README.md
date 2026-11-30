@@ -267,7 +267,7 @@ The model has basic data on Ardook and Ardook Data, and factors such as previous
 | Feedback / issue | Change made | Worked? (Yes / Partly / No) | Evidence         | Remaining limitation |
 | ---------------- | ----------- | --------------------------- | ---------------- | -------------------- |
 | Improve instructions espcially for running on WAVE | Yes  | Yes | updated below and additional information in the README in the reproduce folder | Might be difficult for a non-technical person to run the model|
-| Edit output file columns to get rid of or fill in redundant columns (eligibility, etc.) | No | [Status] | [Link or metric] | [Limitation] |
+| Edit output file columns to get rid of or fill in redundant columns (eligibility, etc.) | Yes | Partly | located in results | N/A |
 
 ### Individual contributions during that week
 
