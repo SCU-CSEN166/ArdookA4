@@ -123,3 +123,60 @@ def test_parallel_prefetch_fills_the_cache(tmp_path):
     assert prefetch(grants, groups, Echo(), cache, workers=4) == 0  # all cached now
     results = run(grants, groups, profile, None, cache, rules_only=True, verbose=False)
     assert len(results) == 2 and Echo.calls == len(grants) * len(GROUP_ORDER)
+
+
+def capture(monkeypatch, responses):
+    """Fake API: returns (or raises) the given responses in turn and records each request body."""
+    bodies = []
+
+    def fake_urlopen(request, timeout):
+        bodies.append(json.loads(request.data))
+        item = responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return FakeResponse(json.dumps(item).encode())
+
+    monkeypatch.setattr(backends.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(backends.time, "sleep", lambda s: None)
+    return bodies
+
+
+def answer(content="{}", finish_reason="stop"):
+    return {"choices": [{"message": {"content": content}, "finish_reason": finish_reason}]}
+
+
+@pytest.mark.parametrize("provider, thinking_field, tokens_field", [
+    ("openrouter", {"reasoning": {"enabled": False}}, "max_tokens"),
+    ("anthropic", {"thinking": {"type": "between_tools"}}, "max_tokens"),
+    ("openai", {"reasoning_effort": "none"}, "max_completion_tokens"),
+])
+def test_hosted_providers_get_their_own_request_fields(monkeypatch, provider, thinking_field, tokens_field):
+    monkeypatch.setenv("K", "key")
+    url, _ = backends.PROVIDERS[provider]
+    api = APIBackend("m", url, "K", no_thinking=True)
+    bodies = capture(monkeypatch, [answer()])
+    api.generate("s", "u")
+    body = bodies[0]
+    assert api.provider == provider and tokens_field in body
+    assert "chat_template_kwargs" not in body
+    assert {k: body[k] for k in thinking_field} == thinking_field
+
+
+def test_api_endpoint_picks_the_provider_and_its_key():
+    assert backends.api_endpoint("openrouter", None, None) == ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY")
+    assert backends.api_endpoint("openai", None, "MY_KEY") == ("https://api.openai.com/v1", "MY_KEY")
+    assert backends.provider_of("http://1.2.3.4:31000/v1") == "vllm"
+
+
+def test_a_rejected_optional_field_is_dropped_and_asked_again(api, monkeypatch):
+    error = urllib.error.HTTPError("https://x", 400, "bad", {}, io.BytesIO(
+        b'{"error": {"message": "Unsupported value: \'temperature\' does not support 0.0 with this model."}}'))
+    bodies = capture(monkeypatch, [error, answer('{"fit": "High"}')])
+    assert api.generate("s", "u") == '{"fit": "High"}'
+    assert "temperature" in bodies[0] and "temperature" not in bodies[1]
+
+
+def test_a_reasoning_model_that_runs_out_of_tokens_is_an_error_not_an_empty_answer(api, monkeypatch):
+    capture(monkeypatch, [answer("", finish_reason="length")])
+    with pytest.raises(APIError, match="tokens"):
+        api.generate("s", "u")

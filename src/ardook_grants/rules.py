@@ -236,8 +236,11 @@ def screen(program: str, ex: dict, profile: dict, today: date | None = None, use
         v.conditions.append(f"if an operating, revenue-earning venture still counts as {' / '.join(stages)}")
 
     identities = ex.get("founder_identity_required") or []
-    if identities and profile.get("founder_identity") is None:
+    known = profile.get("founder_identity")  # None: unknown; a list: the founder's identities ([] = none of them)
+    if identities and known is None:
         v.conditions.append(f"if the founder is {' / '.join(identities)}")
+    elif identities and not set(identities) & set(known):
+        v.reasons.append(f"only {' / '.join(identities)} founders")
 
     v.update_status()
     return v

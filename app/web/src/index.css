@@ -1,0 +1,44 @@
+@import "tailwindcss";
+@import "@fontsource/schibsted-grotesk/400.css";
+@import "@fontsource/schibsted-grotesk/500.css";
+@import "@fontsource/schibsted-grotesk/600.css";
+@import "@fontsource/schibsted-grotesk/700.css";
+
+@theme {
+  --font-sans: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
+
+  --color-ink: #14213d;
+  --color-ink-soft: #4a5672;
+  --color-ink-faint: #7d879c;
+  --color-paper: #f4f5f7;
+  --color-line: #dce0e7;
+
+  --color-apricot: #e8964a;
+  --color-apricot-deep: #c4732a;
+  --color-apricot-wash: #fcebd9;
+
+  --color-high: #2f7d6b;
+  --color-high-ink: #1f5c4e;
+  --color-high-wash: #dcefe9;
+  --color-moderate: #d9a23c;
+  --color-moderate-ink: #7c5410;
+  --color-moderate-wash: #fbecc9;
+  --color-low: #b5303d;
+  --color-low-ink: #8e2430;
+  --color-low-wash: #f6dfe1;
+}
+
+@layer base {
+  html {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-apricot-deep);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+  }
+}

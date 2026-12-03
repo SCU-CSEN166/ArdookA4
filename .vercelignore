@@ -1,0 +1,19 @@
+# Upload only what the grant screener needs (allowlist). Keeps .env, data/, hiddenTest/, outputs/ and the
+# research files off Vercel.
+/*
+!/vercel.json
+!/app
+!/src
+!/docs
+!/reproduce
+/reproduce/*
+!/reproduce/bundle
+/docs/*
+!/docs/ardook-profile.md
+!/docs/ardook-data-profile.md
+node_modules
+dist
+__pycache__
+.venv
+.env*
+*.pyc
