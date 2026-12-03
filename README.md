@@ -294,7 +294,7 @@ The model has basic data on Ardook and Ardook Data, and factors such as previous
 - [ ] Responsible AI considerations and human oversight are discussed
 - [ ] Every team member's contributions are documented for every week
 
-**Final commit / release:** [v1.0 – final version](https://github.com/SCU-CSEN166/ArdookA4/releases/tag/v1.0)
+**Final commit / release:** [Final version](https://github.com/SCU-CSEN166/ArdookA4/tree/main)
 
 ---
 
