@@ -32,6 +32,10 @@ FIT_MAP = {
     "weak": "Low",
 }
 TIERS = ("Low", "Moderate", "High")
+# The "alignment" definition of Fit (judge.py): how well what a grant funds matches the mission, with eligibility
+# and practical concerns reported separately. The synthetic generator records each grant's theme, which gives
+# that rating directly.
+THEME_ALIGNMENT = {"core": "High", "adjacent": "Moderate", "off": "Low"}
 
 # Marker the sheet uses (in an unnamed column) for how much of a row Timothy made up.
 SYNTHETIC_MARKER = "How Synthetic is the Data"
@@ -55,6 +59,19 @@ def map_fit(raw) -> str | None:
         return FIT_MAP[key]
     if key.title() in TIERS:  # already a tier (e.g. a hidden test set labeled High / Moderate / Low)
         return key.title()
+    return None
+
+
+def map_alignment(raw) -> str | None:
+    """A sheet Fit read as mission alignment. Like map_fit, plus conditional ratings: 'Excellent only if nonprofit'
+    and 'Strong thematic fit; low practical fit' are High alignment with a condition. Ranges that span two tiers
+    ('Moderate–Strong') and two-way ratings ('Strong if novel R&D; otherwise Moderate') stay unscored."""
+    tier = map_fit(raw)
+    if tier:
+        return tier
+    key = _clean(raw).lower().replace("–", "-").replace("—", "-")
+    if re.match(r"(excellent|strong)\b", key) and not re.match(r"\w+-\w+", key) and "otherwise" not in key:
+        return "High"
     return None
 
 
@@ -112,6 +129,8 @@ def load_tracker(path: Path, label_rows: tuple[int, int | None] = (FIRST_ARDOOK_
                 "deadline": _clean(row.get("Deadline", "")),
                 "sheet_fit": _clean(row.get("Fit", "")),  # absent in the TA's hidden test
                 "gold_fit": map_fit(row.get("Fit", "")) if label_rows[0] <= number <= (label_rows[1] or number) else None,
+                "gold_alignment": (map_alignment(row.get("Fit", ""))
+                                   if label_rows[0] <= number <= (label_rows[1] or number) else None),
                 "closed": _clean(row.get("Current Status (as last reported)", "")).lower().startswith("closed"),
                 "synthetic": _clean(row[synthetic_col]) if synthetic_col else "",
             }
@@ -154,7 +173,7 @@ def load_synthetic_facts(path: Path, split: str | None = None) -> list[dict]:
         program = re.search(r"^Program:\s*(.+)$", row.text, re.M)
         grants.append({"id": i + 1, "program": program.group(1).strip() if program else row.text[:70], "text": row.text,
                        "deadline": "", "sheet_fit": row.label, "gold_fit": row.label, "decisive": row.decisive,
-                       "closed": False})
+                       "gold_alignment": THEME_ALIGNMENT.get(row.theme), "closed": False})
     check_no_leakage(grants)
     return grants
 

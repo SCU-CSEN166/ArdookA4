@@ -15,7 +15,7 @@ from ardook_grants.checklist import build_groups
 from ardook_grants.data import load_any
 from ardook_grants.metrics import fit_scores
 from ardook_grants.pipeline import run
-from ardook_grants.profile import ARDOOK_DATA_PROFILE, load_profile
+from ardook_grants.profile import load_profile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "reproduce"))
 import repro  # noqa: E402
@@ -42,7 +42,7 @@ def test_bundle_is_complete_and_small():
 
 
 def test_checklist_replay_matches_expected_results():
-    profile = load_profile(ARDOOK_DATA_PROFILE)
+    profile = load_profile(repro.PROFILE)  # the frozen copy the results were produced with
     groups = build_groups(profile)
     rows = profile["labeled_sheet_rows"]
     cache = AnswerCache(repro.BUNDLE / "cache" / "checklist__qwen-qwen3-32b.json")

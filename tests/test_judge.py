@@ -85,3 +85,52 @@ def test_operating_places_count_as_eligible_locations(data_profile, place):
 
 def test_other_states_still_excluded(data_profile):
     assert screen("X", {"applicant_countries": ["Kenya"]}, data_profile).status == "Not a lead"
+
+
+# ---------------------------------------------------------------- the alignment definition of Fit
+
+def test_alignment_reads_conditional_sheet_ratings():
+    from ardook_grants.data import map_alignment
+    assert map_alignment("Strong") == "High" and map_alignment("Weak–Moderate") == "Moderate"
+    assert map_alignment("Excellent only if nonprofit") == "High"
+    assert map_alignment("Strong thematic fit; low practical fit") == "High"
+    assert map_alignment("Moderate–Strong") is None  # spans two tiers
+    assert map_alignment("Strong if novel R&D; otherwise Moderate") is None  # two-way
+
+
+def test_alignment_relabels_synthetic_examples_by_theme(tmp_path):
+    from ardook_grants.judge import synthetic_examples
+    csv_path = tmp_path / "s.csv"
+    csv_path.write_text("text,label,theme,decisive,split\n"
+                        "\"Program: A\",Low,core,\"applicant: nonprofits only\",pool\n"
+                        "\"Program: B\",Moderate,adjacent,\"theme (adjacent): small business\",pool\n")
+    lead = synthetic_examples(csv_path)
+    align = synthetic_examples(csv_path, definition="alignment")
+    assert [e.label for e in lead] == ["Low", "Moderate"]
+    assert [e.label for e in align] == ["High", "Moderate"]
+    assert "concern: applicant: nonprofits only" in align[0].reason
+
+
+def test_sponsor_priority_and_leave_one_out():
+    from ardook_grants.judge import Retriever
+    import numpy as np
+    ex = [Example(f"Program: S{i}", "High", "", "synthetic") for i in range(5)] + [Example("Program: P", "Moderate", "", "sponsor")]
+    r = Retriever.__new__(Retriever)
+    r.examples, r.matrix = ex, np.array([[1.0, 0.0]] * 5 + [[0.0, 1.0]])
+    r.embed = lambda texts: np.array([[1.0, 0.1]])
+    assert all(e.source == "synthetic" for e in r.top_k("Program: new", 3))
+    assert [e.source for e in r.top_k("Program: new", 3, min_sponsor=1)].count("sponsor") == 1
+    assert "Program: S0" not in [e.text for e in r.top_k("Program: S0", 5)]  # never its own example
+
+
+def test_lead_definition_keeps_its_cache_keys():
+    # The reported results replay from cached answers keyed by the lead prompt; the alignment one must differ.
+    import hashlib
+    from ardook_grants.judge import JUDGE_INSTRUCTIONS, Judge
+    class R:
+        def top_k(self, text, k, min_sponsor=0):
+            return []
+    lead = Judge(None, None, "profile", R(), k=0).requests("Program: X")[0]
+    align = Judge(None, None, "## Lead rules\nx", R(), k=0, definition="alignment").requests("Program: X")[0]
+    assert lead[0].startswith(hashlib.sha256((JUDGE_INSTRUCTIONS + lead[1]).encode()).hexdigest()[:12])
+    assert align[0][:12] != lead[0][:12] and "Eligibility notes" in align[1]

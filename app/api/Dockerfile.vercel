@@ -1,0 +1,22 @@
+# The grant screener API as a Vercel container service. Build context: the repository root (see vercel.json).
+FROM python:3.12-slim
+
+WORKDIR /srv
+COPY app/api/requirements.txt app/api/requirements.txt
+RUN pip install --no-cache-dir -r app/api/requirements.txt
+
+# Bake the MiniLM embedding model (ONNX, ~90 MB) into the image so cold starts don't download it.
+ENV MINILM_DIR=/srv/minilm
+COPY app/api/embed.py /tmp/embed.py
+RUN python -c "import sys; sys.path.insert(0, '/tmp'); import embed, pathlib; embed.download(pathlib.Path('/srv/minilm'))"
+
+# The evaluated pipeline code, the two organization profiles, and the labeled examples and cached answers.
+COPY src/ardook_grants src/ardook_grants
+COPY docs/ardook-profile.md docs/ardook-data-profile.md docs/
+COPY reproduce/bundle/data reproduce/bundle/data
+COPY reproduce/bundle/cache reproduce/bundle/cache
+COPY app/api app/api
+
+WORKDIR /srv/app/api
+ENV PORT=80 PYTHONUNBUFFERED=1
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips='*'"]

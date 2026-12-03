@@ -184,10 +184,20 @@ def test_ardook_data_known_legal_form(data_profile):
     assert screen("X", {"applicant_types": ["for-profit company"]}, data_profile, TODAY).status == "Lead"
 
 
-def test_ardook_data_us_and_ai_are_fine_but_armenia_only_is_not(data_profile):
+def test_ardook_data_us_armenia_and_eu_are_fine_but_elsewhere_is_not(data_profile):
+    # Decision 2026-11-30 (profile [D]): Armenian and EU programs count for Ardook Data.
     assert screen("X", {"applicant_countries": ["United States"]}, data_profile, TODAY).status == "Lead"
     assert screen("X", {"program_focus_is_ai_or_deep_tech": "yes"}, data_profile, TODAY).status == "Lead"
-    assert screen("X", {"applicant_countries": ["Armenia"]}, data_profile, TODAY).status == "Not a lead"
+    assert screen("X", {"applicant_countries": ["Armenia"]}, data_profile, TODAY).status == "Lead"
+    assert screen("X", {"applicant_countries": ["European Union member states"]}, data_profile, TODAY).status == "Lead"
+    assert screen("X", {"applicant_countries": ["Kenya"]}, data_profile, TODAY).status == "Not a lead"
+
+
+def test_founder_identity_programs(data_profile):
+    # Ardook Data: decided (none of the listed identities) -> not a lead; Ardook: unknown -> conditional.
+    facts = {"founder_identity_required": ["veteran"]}
+    assert screen("X", facts, data_profile, TODAY).status == "Not a lead"
+    assert screen("X", facts, load_profile(), TODAY).status == "Conditional lead"
 
 
 def test_new_entity_meets_age_limits(data_profile):

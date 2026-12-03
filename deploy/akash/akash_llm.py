@@ -11,6 +11,9 @@ line in the repo's git-ignored .env). Steps, from the repo root:
   python deploy/akash/akash_llm.py down      # close the deployment; unspent credit returns to the account
   python deploy/akash/akash_llm.py logs      # container logs (--events for Kubernetes events), to debug startup
 
+A different box (e.g. the fine-tuning one, deploy/akash/finetune/README.md) takes --sdl and its own --state file;
+`shell`, `push` and `pull` run a command in it and copy files in and out through the provider (no extra port).
+
 `up` alone costs nothing but holds a small refundable deposit; renting starts at `lease`. As a safety net,
 Console closes the deployment by itself RUNTIME_LIMIT_HOURS after the lease starts.
 State (the deployment's dseq) is kept in outputs/akash/state.json, which git ignores.
@@ -39,6 +42,15 @@ RUNTIME_LIMIT_HOURS = 3
 BLOCKS_PER_HOUR = 600  # ~6 s per block
 SERVICE = "llm"
 USER_AGENT = "ardook-grants-pipeline/1.0"
+
+
+def use(args) -> None:
+    """Point SDL_PATH / STATE at the box chosen on the command line."""
+    global SDL_PATH, STATE
+    if args.sdl:
+        SDL_PATH = Path(args.sdl).resolve()
+    if args.state:
+        STATE = REPO_ROOT / "outputs" / "akash" / f"{args.state}.json"
 
 
 def call(method: str, path: str, body: dict | None = None, auth: bool = True) -> dict:
@@ -79,7 +91,8 @@ def save_state(state: dict) -> None:
 
 def gpu_names(bid: dict) -> str:
     text = json.dumps(bid.get("resources_offer", []))
-    return ", ".join(sorted(set(re.findall(r"(a100|h100|pro6000se)", text)))) or "?"
+    found = sorted(set(re.findall(r"model/(\w+)/ram/(\d+Gi)", text)))  # "vendor/nvidia/model/h100/ram/80Gi"
+    return ", ".join(f"{m} {r}" for m, r in found) or "?"
 
 
 def open_bids(dseq: str) -> list[dict]:
@@ -101,7 +114,7 @@ def up(args) -> None:
     key = read_secret("AKASH_LLM_KEY") or secrets.token_urlsafe(32)
     set_env_line("AKASH_LLM_KEY", key)  # the pipeline reads it from .env; never printed
     sdl = SDL_PATH.read_text(encoding="utf-8").replace("__VLLM_API_KEY__", key)
-    data = call("POST", "/v1/deployments", {"data": {"sdl": sdl, "name": "ardook-grants-llm",
+    data = call("POST", "/v1/deployments", {"data": {"sdl": sdl, "name": args.name,
                                                      "runtimeLimitHours": RUNTIME_LIMIT_HOURS}})["data"]
     dseq = data["dseq"]
     save_state({"dseq": dseq, "created": time.strftime("%Y-%m-%d %H:%M:%S")})
@@ -185,23 +198,34 @@ def status(args) -> None:
     print("weekly cost (USD):", call("GET", "/v1/weekly-cost").get("data"))
 
 
-def logs(args) -> None:
-    """Recent container logs or Kubernetes events, read from the provider (needs `pip install websockets`)."""
-    import asyncio
-    import ssl
-
-    import websockets
-
+def provider_socket(scope: list[str], path: str) -> tuple[str, str]:
+    """(wss URL for /lease/<dseq>/<gseq>/<oseq>/<path>, a short-lived JWT with `scope`)."""
     state = load_state()
     lease = deployment(state["dseq"])["leases"][0]["id"]
     req = urllib.request.Request(f"{API}/v1/providers/{lease['provider']}", headers={"User-Agent": USER_AGENT})
     host = json.loads(urllib.request.urlopen(req, timeout=60).read())["hostUri"].removeprefix("https://")
-    jwt = call("POST", "/v1/create-jwt-token", {"data": {"ttl": 600, "leases": {"access": "scoped",
-                                                                                 "scope": ["logs", "events"]}}})["data"]["token"]
-    kind, query = ("kubeevents", "follow=false") if args.events else ("logs", f"follow=false&tail={args.tail}")
-    url = f"wss://{host}/lease/{state['dseq']}/{lease['gseq']}/{lease['oseq']}/{kind}?{query}"
+    jwt = call("POST", "/v1/create-jwt-token", {"data": {"ttl": 3600, "leases": {"access": "scoped",
+                                                                                  "scope": scope}}})["data"]["token"]
+    return f"wss://{host}/lease/{state['dseq']}/{lease['gseq']}/{lease['oseq']}/{path}", jwt
+
+
+def insecure_ssl():
+    import ssl
+
     ctx = ssl.create_default_context()
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # providers use self-signed certs; the JWT authenticates
+    return ctx
+
+
+def logs(args) -> None:
+    """Recent container logs or Kubernetes events, read from the provider (needs `pip install websockets`)."""
+    import asyncio
+
+    import websockets
+
+    kind, query = ("kubeevents", "follow=false") if args.events else ("logs", f"follow=false&tail={args.tail}")
+    url, jwt = provider_socket(["logs", "events"], f"{kind}?{query}")
+    ctx = insecure_ssl()
 
     async def read() -> None:
         async with websockets.connect(url, ssl=ctx, additional_headers={"Authorization": f"Bearer {jwt}"}) as ws:
@@ -215,6 +239,112 @@ def logs(args) -> None:
     asyncio.run(read())
 
 
+def run_shell(command: str, stdin: bytes | None = None, out=None) -> int:
+    """Run `sh -c command` in the container; stdout goes to `out` (default: this terminal). Returns the exit code."""
+    import asyncio
+    import urllib.parse
+
+    import websockets
+
+    query = urllib.parse.urlencode({"service": SERVICE, "podIndex": 0, "tty": 0, "stdin": int(stdin is not None),
+                                    "cmd0": "/bin/sh", "cmd1": "-c", "cmd2": command})
+    url, jwt = provider_socket(["shell"], f"shell?{query}")
+    out = out or sys.stdout.buffer
+
+    async def go() -> int:
+        code = None
+
+        def handle(frame) -> None:
+            nonlocal code
+            if isinstance(frame, str):
+                frame = frame.encode()
+            kind, payload = frame[0], frame[1:]
+            if kind == 100:
+                out.write(payload)
+                out.flush()
+            elif kind == 101:
+                sys.stderr.buffer.write(payload)
+                sys.stderr.flush()
+            elif kind == 102:
+                code = int(json.loads(payload or b"{}").get("exit_code", 0))
+            elif kind == 103:
+                sys.stderr.write(f"shell failed: {payload.decode(errors='replace')}\n")
+                code = 1
+
+        ws = await websockets.connect(url, ssl=insecure_ssl(), additional_headers={"Authorization": f"Bearer {jwt}"},
+                                      max_size=None, ping_interval=20, ping_timeout=120)
+        try:
+            if stdin is not None:
+                for i in range(0, len(stdin), 1 << 16):
+                    await ws.send(b"\x68" + stdin[i : i + (1 << 16)])  # 104 = stdin
+            async for frame in ws:
+                handle(frame)
+        except websockets.ConnectionClosed:  # some providers drop the socket without a close frame when done
+            pass
+        finally:
+            await ws.close()
+        return 0 if code is None else code
+
+    return asyncio.run(go())
+
+
+def shell(args) -> None:
+    sys.exit(run_shell(args.command))
+
+
+def sha256_of(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def push(args) -> None:
+    """Copy a local file into the container (sent on stdin; `head -c` stops at its size, so no EOF is needed)."""
+    data = Path(args.local).read_bytes()
+    remote = args.remote
+    code = run_shell(f"mkdir -p \"$(dirname '{remote}')\" && head -c {len(data)} > '{remote}' && sha256sum '{remote}'",
+                     stdin=data, out=(buf := __import__("io").BytesIO()))
+    remote_hash = buf.getvalue().decode().split()[0] if buf.getvalue() else ""
+    ok = code == 0 and remote_hash == sha256_of(Path(args.local))
+    print(f"{'pushed' if ok else 'FAILED'} {args.local} -> {remote} ({len(data) / 2**20:.1f} MB)")
+    sys.exit(0 if ok else 1)
+
+
+def pull(args) -> None:
+    """Copy a file out of the container in 16 MB pieces (streamed on stdout), each checked by hash and retried:
+    a provider can drop the socket before the last frames arrive."""
+    import hashlib
+    import io
+
+    def remote(command: str) -> str:
+        buf = io.BytesIO()
+        run_shell(command, out=buf)
+        return buf.getvalue().decode().strip()
+
+    size = int(remote(f"stat -c %s '{args.remote}'"))
+    chunk = 16
+    pieces = (size + (chunk << 20) - 1) // (chunk << 20)
+    local = Path(args.local)
+    local.parent.mkdir(parents=True, exist_ok=True)
+    with local.open("wb") as f:
+        for i in range(pieces):
+            dd = f"dd if='{args.remote}' bs=1M skip={i * chunk} count={chunk} status=none"
+            want = remote(f"{dd} | sha256sum").split()[0]
+            for attempt in range(5):
+                buf = io.BytesIO()
+                run_shell(dd, out=buf)
+                if hashlib.sha256(buf.getvalue()).hexdigest() == want:
+                    break
+                print(f"  piece {i + 1}/{pieces}: incomplete ({len(buf.getvalue())} bytes), retrying")
+            else:
+                sys.exit(f"FAILED piece {i + 1}/{pieces} of {args.remote}")
+            f.write(buf.getvalue())
+            print(f"  {i + 1}/{pieces}", end="\r", flush=True)
+    ok = remote(f"sha256sum '{args.remote}'").split()[0] == sha256_of(local)
+    print(f"{'pulled' if ok else 'FAILED'} {args.remote} -> {local} ({local.stat().st_size / 2**20:.1f} MB)")
+    sys.exit(0 if ok else 1)
+
+
 def down(args) -> None:
     state = load_state()
     call("DELETE", f"/v1/deployments/{state['dseq']}")
@@ -224,9 +354,12 @@ def down(args) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--sdl", help=f"deployment file (default: {SDL_PATH.name})")
+    parser.add_argument("--state", help="name of the state file in outputs/akash/ (default: state), one per box")
+    sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("up", help="create the deployment and list bids")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--name", default="ardook-grants-llm")
     p.set_defaults(fn=up)
     p = sub.add_parser("lease", help="rent a bid")
     p.add_argument("--provider", help="provider address (default: cheapest bid)")
@@ -239,8 +372,20 @@ def main() -> None:
     p.add_argument("--events", action="store_true", help="Kubernetes events instead of logs")
     p.add_argument("--tail", type=int, default=30)
     p.set_defaults(fn=logs)
+    p = sub.add_parser("shell", help="run a shell command in the container")
+    p.add_argument("command")
+    p.set_defaults(fn=shell)
+    p = sub.add_parser("push", help="copy a local file into the container")
+    p.add_argument("local")
+    p.add_argument("remote")
+    p.set_defaults(fn=push)
+    p = sub.add_parser("pull", help="copy a file out of the container")
+    p.add_argument("remote")
+    p.add_argument("local")
+    p.set_defaults(fn=pull)
     sub.add_parser("down", help="close the deployment").set_defaults(fn=down)
     args = parser.parse_args()
+    use(args)
     args.fn(args)
 
 

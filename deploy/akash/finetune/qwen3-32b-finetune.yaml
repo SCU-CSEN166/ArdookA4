@@ -1,0 +1,74 @@
+# A GPU box for fine-tuning Qwen3-32B (deploy/akash/finetune/README.md): the vLLM image (CUDA 12.9 build, known to
+# start on Akash providers) with its server not started. It downloads the base weights and installs the training
+# libraries at boot, then waits; train_lora.py and rationalize.py are pushed and run through the provider shell
+# (akash_llm.py shell / push / pull). Later the same box serves base + adapter with vLLM on port 8000.
+# __VLLM_API_KEY__ is swapped in by akash_llm.py up; never commit a real key here.
+version: "2.0"
+
+services:
+  llm:
+    image: vllm/vllm-openai:v0.18.0
+    command:
+      - "bash"
+      - "-c"
+    args:
+      - >-
+        mkdir -p /data &&
+        (python3 -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-32B')"
+        > /data/download.log 2>&1; echo done >> /data/download.log) &
+        (pip install peft bitsandbytes accelerate > /data/pip.log 2>&1; echo done >> /data/pip.log) &
+        sleep infinity
+    env:
+      - "VLLM_API_KEY=__VLLM_API_KEY__"
+      - "HF_HUB_DISABLE_TELEMETRY=1"
+    params:
+      storage:
+        shm:
+          mount: /dev/shm
+    expose:
+      - port: 8000
+        as: 80
+        to:
+          - global: true
+
+profiles:
+  compute:
+    llm:
+      resources:
+        cpu:
+          units: 8
+        memory:
+          size: 96Gi
+        storage:
+          - name: default
+            size: 180Gi # 61 GiB of weights, the ~20 GB image, pip packages, adapters
+          - name: shm
+            size: 16Gi
+            attributes:
+              persistent: false
+              class: ram
+        gpu:
+          units: 1
+          attributes:
+            vendor:
+              nvidia:
+                - model: h100
+                  ram: 80Gi
+                - model: h100
+                  ram: 94Gi
+                - model: a100
+                  ram: 80Gi
+                - model: pro6000se
+                  ram: 96Gi
+  placement:
+    dcloud:
+      pricing:
+        llm:
+          denom: uact
+          amount: 100000 # a ceiling per block; the actual price is the bid we accept
+
+deployment:
+  llm:
+    dcloud:
+      profile: llm
+      count: 1

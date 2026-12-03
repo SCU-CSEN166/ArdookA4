@@ -25,7 +25,7 @@ import pandas as pd
 
 from .backends import AnswerCache
 from .checklist import parse_json_answer
-from .data import _clean, grant_text, map_fit
+from .data import THEME_ALIGNMENT, _clean, grant_text, map_alignment, map_fit
 from .profile import REPO_ROOT, profile_summary
 
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
@@ -45,6 +45,35 @@ The examples are similar grants the organization's staff already rated; follow h
 Return only JSON: {"fit": "High" | "Moderate" | "Low", "reason": "<one short sentence naming the deciding fact>"}"""
 
 
+# The "alignment" definition (run_judge.py --definition alignment). The sponsor's sheet rates Fit as mission
+# alignment and lists disqualifiers and doubts separately ("Key Concern"): it rated a nonprofit-only program
+# Strong, and one label reads "Strong thematic fit; low practical fit". The lead definition above folds those
+# concerns into Fit, so it disagrees with the sponsor by design. Here they go into "concern" instead, and
+# "rules_out" keeps the lead decision (can the organization apply at all?) that the TA's hidden test scores.
+ALIGNMENT_INSTRUCTIONS = """You screen grant listings for one organization and rate how well each grant fits it, the way its staff do.
+
+Rate fit: how closely what the grant funds, and who it is meant for, matches the organization's mission and profile.
+Rate it as if the organization could apply. These never lower the rating; name the most important one as the concern:
+who may apply (legal form, location, residency), revenue, age or size minimums, fees, deadlines, whether a round is
+currently open, unknown or unverified facts, and the form of support (cash, credits, mentoring, a cohort).
+
+- High: the grant funds what is at the core of the organization's mission or profile.
+- Moderate: related to the mission but not core, or only part of the grant fits.
+- Low: the grant funds something off-mission for this organization.
+
+Separately, say whether a requirement stated in the listing clearly rules the organization out, given the facts in its
+profile. Approximate facts count: an organization described as new, early-stage or with little or no revenue can't meet
+a minimum of revenue, years in business or staff, and when only one kind of applicant may apply (nonprofits only,
+faith-based organizations only, a listed country only), any other kind is ruled out. Only a fact the profile says
+nothing about is unknown, and an unknown fact never rules it out.
+
+The examples are similar grants the organization's staff already rated; follow how they rate, but judge this grant on its own text.
+
+Return only JSON: {"fit": "High" | "Moderate" | "Low", "reason": "<one short sentence on the mission match>", "concern": "<the most important practical concern, or empty>", "rules_out": true | false}"""
+
+DEFINITIONS = ("lead", "alignment")
+
+
 @dataclass
 class Example:
     text: str
@@ -61,29 +90,41 @@ def judge_profile_text(profile_path: Path) -> str:
     return re.sub(r"\s*\[S\] rows? [\d, –-]+", "", profile_summary(profile_path) + extra)
 
 
-def sponsor_examples(path: Path, rows: tuple[int, int]) -> list[Example]:
-    """The sponsor's rated rows, with their own reasoning as the example's reason."""
+def sponsor_examples(path: Path, rows: tuple[int, int], definition: str = "lead") -> list[Example]:
+    """The sponsor's rated rows, with their own reasoning as the example's reason. Under the alignment definition
+    the conditional ratings ('Excellent only if nonprofit') count too, with the sheet's wording in the reason."""
     df = pd.read_csv(path, dtype=str, keep_default_na=False)
     order = pd.to_numeric(df.iloc[:, 0], errors="coerce")
     out = []
     for idx in df.index[order.notna()]:
         row, number = df.loc[idx], int(order[idx])
-        label = map_fit(row.get("Fit", ""))
+        raw_fit = _clean(row.get("Fit", ""))
+        label = map_alignment(raw_fit) if definition == "alignment" else map_fit(raw_fit)
         if not (rows[0] <= number <= rows[1]) or not label:
             continue
         fields = {c: _clean(row[c]) for c in ("Program", "Type", "Amount / Benefit", "Deadline", "Core Requirements")
                   if _clean(row[c])}
         why = _clean(next((row[c] for c in row.index if c.startswith("Why It Fits")), ""))
         concern = _clean(row.get("Key Concern / Disqualifier", ""))
-        reason = "; ".join(p for p in (why, f"concern: {concern}" if concern else "") if p)
+        rated = f"rated '{raw_fit}'" if definition == "alignment" and not map_fit(raw_fit) else ""
+        reason = "; ".join(p for p in (why, rated, f"concern: {concern}" if concern else "") if p)
         out.append(Example(grant_text(fields), label, reason[:300], "sponsor"))
     return out
 
 
-def synthetic_examples(path: Path, split: str = "pool") -> list[Example]:
+def synthetic_examples(path: Path, split: str = "pool", definition: str = "lead") -> list[Example]:
+    """Synthetic pool grants. Under the alignment definition the label comes from the grant's theme (core, adjacent
+    or off-mission), and a disqualifying fact becomes the concern instead of the reason for Low."""
     df = pd.read_csv(path, dtype=str, keep_default_na=False)
     df = df[df["split"] == split]
-    return [Example(r.text, r.label, f"deciding fact: {r.decisive}", "synthetic") for r in df.itertuples(index=False)]
+    if definition != "alignment":
+        return [Example(r.text, r.label, f"deciding fact: {r.decisive}", "synthetic") for r in df.itertuples(index=False)]
+    out = []
+    for r in df.itertuples(index=False):
+        theme_note = r.decisive if r.decisive.startswith("theme") else f"theme ({r.theme})"
+        reason = theme_note if r.decisive.startswith("theme") else f"{theme_note}; concern: {r.decisive}"
+        out.append(Example(r.text, THEME_ALIGNMENT[r.theme], reason, "synthetic"))
+    return out
 
 
 class Retriever:
@@ -111,12 +152,16 @@ class Retriever:
             vecs.append(torch.nn.functional.normalize(v, dim=1).numpy())
         return np.vstack(vecs)
 
-    def top_k(self, text: str, k: int) -> list[Example]:
+    def top_k(self, text: str, k: int, min_sponsor: int = 0) -> list[Example]:
+        """The k most similar examples, never the grant itself (leave-one-out). With min_sponsor, at least that many
+        of them are the sponsor's own ratings (the most similar ones), so synthetic grants can't crowd them out."""
         if k <= 0 or not self.examples:
             return []
         sims = self.matrix @ self.embed([text])[0]
         order = [i for i in np.argsort(-sims) if self.examples[i].text.strip() != text.strip()]  # leave-one-out
-        return [self.examples[i] for i in order[:k]]
+        chosen = [i for i in order if self.examples[i].source == "sponsor"][:min(min_sponsor, k)]
+        chosen += [i for i in order if i not in chosen][: k - len(chosen)]
+        return [self.examples[i] for i in sorted(chosen, key=lambda i: -sims[i])]
 
 
 def judge_prompt(text: str, profile_text: str, examples: list[Example], facts: str = "") -> str:
@@ -163,33 +208,41 @@ def vote(answers: list[dict]) -> tuple[str | None, float, str]:
 
 class Judge:
     def __init__(self, backend, cache: AnswerCache, profile_text: str, retriever: Retriever | None, k: int = 4,
-                 votes: int = 1, temperature: float = 0.6, thinking: bool = False):
+                 votes: int = 1, temperature: float = 0.6, thinking: bool = False, definition: str = "lead",
+                 min_sponsor: int = 0):
         self.backend, self.cache, self.profile_text = backend, cache, profile_text
         self.retriever, self.k, self.votes, self.thinking = retriever, k, votes, thinking
         self.temperature = temperature if votes > 1 else 0.0
+        self.definition, self.min_sponsor = definition, min_sponsor
+        self.instructions = ALIGNMENT_INSTRUCTIONS if definition == "alignment" else JUDGE_INSTRUCTIONS
 
     def requests(self, text: str, facts: str = "") -> list[tuple[str, str, int]]:
         """(cache version, prompt, sample index) for each answer this grant needs."""
-        shots = self.retriever.top_k(text, self.k) if self.retriever else []
-        user = judge_prompt(text, self.profile_text, shots, facts)
-        base = hashlib.sha256((JUDGE_INSTRUCTIONS + user).encode()).hexdigest()[:12]
+        shots = self.retriever.top_k(text, self.k, self.min_sponsor) if self.retriever else []
+        profile_text = self.profile_text
+        if self.definition == "alignment":  # the lead rules are eligibility: concerns here, not ratings
+            profile_text = profile_text.replace(
+                "## Lead rules\n", "## Eligibility notes (report a conflict as the concern; it doesn't change fit)\n")
+        user = judge_prompt(text, profile_text, shots, facts)
+        base = hashlib.sha256((self.instructions + user).encode()).hexdigest()[:12]
         mode = "-think" if self.thinking else ""
         return [(f"{base}-t{self.temperature}-s{i}{mode}", user, i) for i in range(self.votes)]
 
     def ask(self, version: str, user: str, sample: int) -> dict:
         # Thinking mode reasons step by step before the JSON (parse_json_answer drops the <think> block).
-        raw = self.backend.generate(JUDGE_INSTRUCTIONS, user, max_new_tokens=2500 if self.thinking else 150,
+        budget = 2500 if self.thinking else 300 if self.definition == "alignment" else 150  # + a concern sentence
+        raw = self.backend.generate(self.instructions, user, max_new_tokens=budget,
                                     temperature=self.temperature, seed=sample if self.temperature else None)
         return parse_json_answer(raw)
 
 
 def default_pool(profile_name: str, sponsor_csv: Path, sponsor_rows: tuple[int, int] | None,
-                 synthetic_csv: Path | None) -> list[Example]:
+                 synthetic_csv: Path | None, definition: str = "lead") -> list[Example]:
     pool = []
     if sponsor_rows and Path(sponsor_csv).exists():
-        pool += sponsor_examples(sponsor_csv, sponsor_rows)
+        pool += sponsor_examples(sponsor_csv, sponsor_rows, definition)
     if synthetic_csv and Path(synthetic_csv).exists():
-        pool += synthetic_examples(synthetic_csv)
+        pool += synthetic_examples(synthetic_csv, definition=definition)
     return pool
 
 

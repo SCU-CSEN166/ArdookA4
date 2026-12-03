@@ -26,7 +26,9 @@ BUNDLE = ROOT / "reproduce" / "bundle"
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "evaluation"))
 
-PROFILE = "ardook-data"
+# The Ardook Data profile exactly as evaluated (a frozen copy: docs/ardook-data-profile.md has changed since, and the
+# judge's prompt includes the profile, so the bundled answers only replay against this copy).
+PROFILE = str(BUNDLE / "ardook-data-profile.md")
 JUDGE_K = 16
 VLLM_VERSION = "0.18.0"  # the version the team's Akash server ran (deploy/akash/vllm-qwen3-32b.yaml)
 VLLM_IMAGE = f"docker://vllm/vllm-openai:v{VLLM_VERSION}"

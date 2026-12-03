@@ -21,8 +21,8 @@ import argparse
 from collections import Counter
 from pathlib import Path
 
-from ardook_grants.backends import (AKASHML_URL, DEFAULT_API_MODEL, DEFAULT_LLM, NUEXTRACT_MODEL, AnswerCache,
-                                    APIBackend, APIError, LLMBackend, NuExtractBackend, default_api_endpoint, slug)
+from ardook_grants.backends import (AKASHML_URL, DEFAULT_API_MODEL, DEFAULT_LLM, NUEXTRACT_MODEL, PROVIDERS,
+                                    AnswerCache, APIBackend, APIError, LLMBackend, NuExtractBackend, api_endpoint, slug)
 from ardook_grants.checklist import build_groups
 from ardook_grants.data import load_any
 from ardook_grants.metrics import fit_scores, format_scores
@@ -75,6 +75,9 @@ def main() -> None:
                         help="api: Qwen3-32B on our Akash server (default); llm: Qwen3-4B on this machine; "
                              "nuextract: the Week 6 baseline, kept only to reproduce old results")
     parser.add_argument("--model", help=f"model name (defaults: {NUEXTRACT_MODEL}, {DEFAULT_LLM}, {DEFAULT_API_MODEL})")
+    parser.add_argument("--provider", choices=sorted(PROVIDERS),
+                        help="api only: a hosted API instead of our Akash server; the key is read from "
+                             + ", ".join(f"{k} for {n}" for n, (_, k) in sorted(PROVIDERS.items())))
     parser.add_argument("--base-url", help="api only: OpenAI-compatible base URL (default: AKASH_LLM_URL in .env, else AkashML)")
     parser.add_argument("--api-key-env", help="api only: env var (or .env line) holding the key (default matches --base-url)")
     parser.add_argument("--no-thinking", action="store_true",
@@ -95,8 +98,7 @@ def main() -> None:
 
     model = args.model or {"llm": DEFAULT_LLM, "api": DEFAULT_API_MODEL}.get(args.backend, NUEXTRACT_MODEL)
     if args.backend == "api":
-        url, key_env = default_api_endpoint()
-        base_url, key_env = args.base_url or url, args.api_key_env or key_env
+        base_url, key_env = api_endpoint(args.provider, args.base_url, args.api_key_env)
         no_thinking = args.no_thinking or base_url != AKASHML_URL  # our vLLM server: thinking off, as in every run so far
         backend = APIBackend(model, base_url, key_env, no_thinking=no_thinking)
     else:

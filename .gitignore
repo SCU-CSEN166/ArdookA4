@@ -18,3 +18,11 @@ hiddenTest/
 .vllm-env/
 .repro-env/
 .hf-cache/
+
+# Grant screener web app (app/): build output, local env files (.env.local from `vercel link`), Vercel and
+# browser-test folders
+app/web/node_modules/
+app/web/dist/
+.env*
+.vercel/
+.playwright-mcp/
