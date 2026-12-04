@@ -273,6 +273,11 @@ The model has basic data on Ardook and Ardook Data, and factors such as previous
 | Improve instructions espcially for running on WAVE | Yes  | Yes | updated below and additional information in the README in the reproduce folder | Might be difficult for a non-technical person to run the model|
 | Edit output file columns to get rid of or fill in redundant columns (eligibility, etc.) | Yes | Partly | located in results | N/A |
 
+| System | Test set | n | Exact rating (3-tier) accuracy | Lead-or-not accuracy | Precision | Recall |
+| Final system (checklist + RAG judge, Qwen3-32B) | held-out synthetic | 200 | 0.755 | 0.865 | 0.926 | 0.813 |
+| Final system | sponsor's real grants | 28 | 0.429 | 0.75 | 1.0* | 0.75 |
+| Final system | TA hidden test | 10 | – | 0.40 blind → 1.00 after fixes | – | – |
+
 ### Individual contributions during that week
 
 | Member | Final implementation / evaluation / documentation contribution | Result (worked / partly / failed) | Evidence | Reflection / remaining work |
